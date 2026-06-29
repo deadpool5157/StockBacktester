@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.pyo
+*.log
+.env
+
+.vscode/
+
+# SQLite databases
+*.db
+
+# Logs
+logs/
+
+# Optional generated reports
+reports/*.xlsx
+reports/*.csv
+reports/*.txt
