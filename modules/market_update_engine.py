@@ -128,7 +128,10 @@ def _update_fundamentals(*, db_path: Path | str = DATABASE_PATH) -> dict[str, in
             continue
 
         try:
-            result = process_fundamentals(apify_record, db_path=db_path)
+            normalized_records = [
+                record for record in apify_record if isinstance(record, dict)
+            ] if isinstance(apify_record, list) else [apify_record]
+            result = process_fundamentals(normalized_records, db_path=db_path)
             processed += result.processed
             inserted += result.inserted
             updated += result.updated
@@ -196,6 +199,8 @@ def run_market_update(*, db_path: Path | str = DATABASE_PATH) -> dict[str, Any]:
     strategy_signal_count = 0
     backtests_completed = 0
     reports_generated = 0
+    report_buy_rows_read = 0
+    report_buy_rows_written = 0
     step_errors: list[str] = []
 
     def _step(index: int, label: str) -> None:
@@ -239,6 +244,7 @@ def run_market_update(*, db_path: Path | str = DATABASE_PATH) -> dict[str, Any]:
     except Exception as exc:
         step_errors.append(f"Screener failed: {exc}")
         logger.exception("Screener failed")
+    print(f"[{5}/{TOTAL_STEPS}] Screened stocks: {screened_count}")
 
     # Steps 6-8: Price range analyzer, price acceptance analyzer, strategy engine.
     # analyze_strategy_signals runs the range and acceptance analyzers internally.
@@ -251,6 +257,11 @@ def run_market_update(*, db_path: Path | str = DATABASE_PATH) -> dict[str, Any]:
     except Exception as exc:
         step_errors.append(f"Strategy engine failed: {exc}")
         logger.exception("Strategy engine failed")
+    buy_signal_count = len([
+        row for row in get_strategy_signals(db_path=db_path)
+        if str(row.get("buy_signal", "")).upper() == "BUY"
+    ])
+    print(f"[{8}/{TOTAL_STEPS}] Strategy signals: {strategy_signal_count}; BUY signals: {buy_signal_count}")
 
     # Step 9: Run historical backtester.
     _step(9, "Running historical backtester")
@@ -270,9 +281,49 @@ def run_market_update(*, db_path: Path | str = DATABASE_PATH) -> dict[str, Any]:
             pipeline_execution_time=f"{round(time.monotonic() - started_at, 2)}s",
         )
         reports_generated = 1 if report_paths.get("workbook") else 0
+        report_buy_rows_read = int(report_paths.get("buy_rows_read", 0) or 0)
+        report_buy_rows_written = int(report_paths.get("buy_rows_written", 0) or 0)
     except Exception as exc:
         step_errors.append(f"Report generation failed: {exc}")
         logger.exception("Report generation failed")
+
+    # Reconcile BUY-counts between strategy table and Excel workbook.
+    strategy_buy_count = len([
+        row for row in get_strategy_signals(db_path=db_path)
+        if str(row.get("buy_signal", "")).upper() == "BUY"
+    ])
+
+    if strategy_buy_count == report_buy_rows_written:
+        print("BUY reconciliation: verified; strategy table BUY count matches Excel BUY rows")
+        logger.info(
+            "BUY reconciliation verified; strategy_buy_count=%s report_buy_rows_read=%s report_buy_rows_written=%s",
+            strategy_buy_count,
+            report_buy_rows_read,
+            report_buy_rows_written,
+        )
+    else:
+        if strategy_buy_count != strategy_signal_count:
+            boundary = "strategy->table"
+        elif report_buy_rows_read != report_buy_rows_written:
+            boundary = "reporting-read->Excel-write"
+        else:
+            boundary = "table->reporting-read"
+        message = (
+            f"BUY reconciliation warning; mismatch strategy_buy_count={strategy_buy_count} "
+            f"report_buy_rows_read={report_buy_rows_read} report_buy_rows_written={report_buy_rows_written}; "
+            f"drop at {boundary}"
+        )
+        print(message)
+        logger.warning(message)
+        step_errors.append(message)
+
+    print("\nFunnel")
+    print("======")
+    print(f"Screened Stocks: {screened_count}")
+    print(f"Strategy Signals: {strategy_signal_count}")
+    print(f"BUY Signals: {strategy_buy_count}")
+    print(f"Backtests: {backtests_completed}")
+    print(f"Report BUY Rows: {report_buy_rows_written}")
 
     # Step 11: Print execution summary.
     _step(11, "Printing execution summary")
@@ -289,10 +340,7 @@ def run_market_update(*, db_path: Path | str = DATABASE_PATH) -> dict[str, Any]:
         "Price Histories Failed": price_history_result.failed if price_history_result else 0,
         "Screened Stocks": screened_count,
         "Strategy Signals": strategy_signal_count,
-        "BUY Signals": len([
-            row for row in get_strategy_signals(db_path=db_path)
-            if str(row.get("buy_signal", "")).upper() == "BUY"
-        ]),
+        "BUY Signals": strategy_buy_count,
         "Backtests Completed": backtests_completed,
         "Reports Generated": reports_generated,
         "Execution Time": f"{execution_time}s",

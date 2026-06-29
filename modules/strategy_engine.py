@@ -256,5 +256,24 @@ def analyze_strategy_signals(
             records.append(score)
 
     save_strategy_signals(records, db_path=db_path)
-    logger.info("Analyzed strategy signals for %s symbol(s)", len(symbols))
+    persisted_symbols = {str(row["symbol"]).upper() for row in get_strategy_signals(db_path=db_path)}
+    buy_signals = [row for row in records if str(row.get("buy_signal", "")).upper() == "BUY"]
+    hold_signals = [row for row in records if str(row.get("buy_signal", "")).upper() != "BUY"]
+    logger.info(
+        "Strategy engine scored_symbols=%s buy_signals=%s hold_signals=%s persisted_symbols=%s rows_written=%s",
+        len(symbols),
+        len(buy_signals),
+        len(hold_signals),
+        len(persisted_symbols),
+        len(records),
+    )
+    print(
+        f"Strategy engine | scored_symbols={len(symbols)} buy_signals={len(buy_signals)} hold_signals={len(hold_signals)} rows_written={len(records)}"
+    )
+    if set(str(row["symbol"]).upper() for row in records) != persisted_symbols:
+        logger.warning(
+            "Strategy signal persistence mismatch; scored_symbols=%s persisted_symbols=%s",
+            len(set(str(row["symbol"]).upper() for row in records)),
+            len(persisted_symbols),
+        )
     return records

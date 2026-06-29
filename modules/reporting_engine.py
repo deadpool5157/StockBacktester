@@ -201,6 +201,8 @@ def _buy_signal_rows(context: dict[str, Any], db_path: Path | str) -> list[dict[
         for signal in get_strategy_signals(db_path=db_path)
         if str(signal.get("buy_signal", "")).upper() == "BUY"
     ]
+    logger.info("Reporting engine buy_rows_read=%s", len(signals))
+    print(f"Reporting engine | buy_rows_read={len(signals)}")
     signals.sort(
         key=lambda row: (
             float(row.get("strategy_score") or 0.0),
@@ -232,6 +234,8 @@ def _buy_signal_rows(context: dict[str, Any], db_path: Path | str) -> list[dict[
 
 def _backtest_result_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return normalized backtest report rows."""
+    logger.info("Reporting engine backtest_rows_read=%s", len(rows))
+    print(f"Reporting engine | backtest_rows_read={len(rows)}")
     return [
         {
             "Symbol": row.get("symbol"),
@@ -401,8 +405,8 @@ def _write_excel(
     screened_rows: list[dict[str, Any]],
     rejected_rows: list[dict[str, Any]],
     summary_rows: list[dict[str, Any]],
-) -> None:
-    """Write the StockBacktester v1.0 XLSX workbook."""
+) -> int:
+    """Write the StockBacktester v1.0 XLSX workbook and return the BUY rows written."""
     if Workbook is None or Font is None or PatternFill is None:
         raise ImportError("openpyxl is required to write Excel reports") from _OPENPYXL_IMPORT_ERROR
 
@@ -445,9 +449,12 @@ def _write_excel(
         ("Summary", ["Metric", "Value"], summary_rows, None),
     ]
 
+    buy_rows_written = 0
     for sheet_name, headers, rows, fill in sheet_specs:
         worksheet = workbook.create_sheet(sheet_name)
         _append_table(worksheet, headers, rows)
+        if sheet_name == "BUY Signals":
+            buy_rows_written = len(rows)
         _format_sheet(
             worksheet,
             fill=fill,
@@ -455,7 +462,10 @@ def _write_excel(
             percentage_columns={"Profit %"},
         )
 
+    logger.info("Reporting engine buy_rows_written=%s", buy_rows_written)
+    print(f"Reporting engine | buy_rows_written={buy_rows_written}")
     workbook.save(path)
+    return buy_rows_written
 
 
 def generate_reports(
@@ -471,6 +481,7 @@ def generate_reports(
 
     context = _screening_context(db_path)
     buy_rows = _buy_signal_rows(context, db_path)
+    buy_rows_read = len(buy_rows)
     backtest_rows = _backtest_result_rows(get_backtest_results(db_path=db_path))
     screened_rows = _screened_stock_rows(context)
     rejected_rows = _rejected_stock_rows(context)
@@ -484,7 +495,7 @@ def generate_reports(
 
     workbook_path = output_dir / WORKBOOK_NAME
 
-    _write_excel(
+    buy_rows_written = _write_excel(
         workbook_path,
         buy_rows=buy_rows,
         backtest_rows=backtest_rows,
@@ -493,10 +504,17 @@ def generate_reports(
         summary_rows=summary_rows,
     )
 
-    logger.info("Generated reporting workbook; workbook=%s", workbook_path)
+    logger.info(
+        "Generated reporting workbook; workbook=%s buy_rows_read=%s buy_rows_written=%s",
+        workbook_path,
+        buy_rows_read,
+        buy_rows_written,
+    )
     return {
         "workbook": workbook_path,
         "excel": workbook_path,
         "csv": workbook_path,
         "summary": workbook_path,
+        "buy_rows_read": buy_rows_read,
+        "buy_rows_written": buy_rows_written,
     }

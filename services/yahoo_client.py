@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -83,6 +83,7 @@ def _clean_price_history(data: pd.DataFrame, symbol: str) -> pd.DataFrame:
     cleaned = cleaned[["open", "high", "low", "close", "volume"]].copy()
     cleaned.index = pd.to_datetime(cleaned.index, errors="coerce")
     cleaned = cleaned[cleaned.index.notna()]
+    cleaned.index = pd.DatetimeIndex(cleaned.index)
     cleaned.index = cleaned.index.tz_localize(None).normalize()
     cleaned = cleaned[~cleaned.index.duplicated(keep="last")]
 
@@ -119,17 +120,43 @@ def download_price_history(
     ticker = yahoo_ticker(symbol)
     last_error: Exception | None = None
 
+    if isinstance(start_date, datetime):
+        normalized_start_date = start_date.date()
+    elif isinstance(start_date, date):
+        normalized_start_date = start_date
+    elif start_date is None:
+        normalized_start_date = None
+    else:
+        normalized_start_date = date.fromisoformat(str(start_date))
+
+    if isinstance(end_date, datetime):
+        normalized_end_date = end_date.date()
+    elif isinstance(end_date, date):
+        normalized_end_date = end_date
+    elif end_date is None:
+        normalized_end_date = date.today() + timedelta(days=1)
+    else:
+        normalized_end_date = date.fromisoformat(str(end_date))
+
+    if normalized_start_date is not None and normalized_end_date is not None:
+        if normalized_start_date >= normalized_end_date:
+            raise YahooClientError(
+                f"Invalid Yahoo Finance date range for {symbol}: "
+                f"start_date={normalized_start_date.isoformat()} must be earlier than "
+                f"end_date={normalized_end_date.isoformat()}."
+            )
+
     for attempt in range(1, retries + 1):
         try:
             logger.info(
                 "Downloading Yahoo history; symbol=%s ticker=%s start=%s end=%s attempt=%s",
                 symbol,
                 ticker,
-                start_date,
-                end_date,
+                normalized_start_date,
+                normalized_end_date,
                 attempt,
             )
-            if start_date is None:
+            if normalized_start_date is None:
                 data = yf.download(
                     ticker,
                     period=DEFAULT_PERIOD,
@@ -139,11 +166,10 @@ def download_price_history(
                     threads=False,
                 )
             else:
-                effective_end = end_date or date.today() + timedelta(days=1)
                 data = yf.download(
                     ticker,
-                    start=start_date,
-                    end=effective_end,
+                    start=normalized_start_date,
+                    end=normalized_end_date,
                     interval=DEFAULT_INTERVAL,
                     auto_adjust=True,
                     progress=False,

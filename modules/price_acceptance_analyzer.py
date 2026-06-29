@@ -202,11 +202,22 @@ def analyze_price_acceptance(
         symbols = [stock["symbol"] for stock in screen_stocks(db_path=db_path)]
 
     records: list[dict[str, Any]] = []
+    skipped_missing_history = 0
     for symbol in symbols:
         metrics = _acceptance_metrics(symbol, db_path)
         if metrics is not None:
             records.append(metrics)
+        else:
+            skipped_missing_history += 1
 
     save_price_acceptance(records, db_path=db_path)
-    logger.info("Analyzed price acceptance for %s symbol(s)", len(symbols))
+    logger.info(
+        "Price acceptance analyzer input=%s metrics_written=%s skipped_missing_history=%s",
+        len(symbols),
+        len(records),
+        skipped_missing_history,
+    )
+    print(
+        f"Price acceptance analyzer | input_symbols={len(symbols)} metrics_written={len(records)} skipped_missing_history={skipped_missing_history}"
+    )
     return records

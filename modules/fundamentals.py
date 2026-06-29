@@ -19,7 +19,7 @@ LOG_DIR = PROJECT_ROOT / "logs"
 LOG_FILE = LOG_DIR / "fundamentals.log"
 
 FIELD_ALIASES = {
-    "symbol": ("symbol", "ticker", "nseSymbol", "NSE Symbol"),
+    "symbol": ("symbol", "ticker", "nseCode", "nseSymbol", "NSE Symbol", "NSE Code"),
     "company_name": ("company_name", "companyName", "name", "Name"),
     "sector": ("sector", "Sector"),
     "industry": ("industry", "Industry"),
@@ -285,8 +285,24 @@ def _normalize_apify_records(
 ) -> list[dict[str, Any]]:
     """Return Apify input as a list of company records."""
     if isinstance(apify_json, dict):
+        if apify_json.get("recordType") in {"company", "screenResult"}:
+            return [apify_json]
+        if "data" in apify_json and isinstance(apify_json.get("data"), list):
+            return [record for record in apify_json["data"] if isinstance(record, dict)]
         return [apify_json]
-    return list(apify_json)
+
+    normalized_records: list[dict[str, Any]] = []
+    for record in apify_json:
+        if isinstance(record, dict):
+            if record.get("recordType") in {"company", "screenResult"}:
+                normalized_records.append(record)
+            elif "data" in record and isinstance(record.get("data"), list):
+                normalized_records.extend(
+                    item for item in record["data"] if isinstance(item, dict)
+                )
+            else:
+                normalized_records.append(record)
+    return normalized_records
 
 
 def map_apify_records(records: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:

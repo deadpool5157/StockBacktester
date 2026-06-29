@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 from modules.database import DATABASE_PATH, get_connection
-from modules.screener import screen_stocks
+from modules.screener import (
+    _has_no_yearly_losses,
+    _positive_pat_stable_or_increasing,
+    _top_industry_stocks,
+    screen_stocks,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LOG_DIR = PROJECT_ROOT / "logs"
@@ -61,6 +67,74 @@ def _percent(count: int, total: int) -> float:
     return (count / total) * 100.0
 
 
+def _load_fundamentals_rows(db_path: Path | str = DATABASE_PATH) -> list[dict[str, Any]]:
+    """Return EQ stock fundamentals rows from the database."""
+    if not Path(db_path).exists():
+        return []
+
+    connection = None
+    try:
+        connection = get_connection(db_path)
+        rows = connection.execute(
+            """
+            SELECT s.symbol, s.company_name, f.industry, f.price, f.market_cap, f.pat
+            FROM stocks AS s
+            JOIN fundamentals AS f ON f.symbol = s.symbol
+            WHERE s.series = 'EQ'
+            """
+        ).fetchall()
+    finally:
+        if connection is not None:
+            connection.close()
+
+    return [dict(row) for row in rows]
+
+
+def _compute_funnel_counts(db_path: Path | str = DATABASE_PATH) -> dict[str, int]:
+    """Return funnel counts computed progressively from the raw EQ/fundamentals data."""
+    rows = _load_fundamentals_rows(db_path)
+    if not rows:
+        return {
+            "passed_price_filter": 0,
+            "passed_market_cap_filter": 0,
+            "passed_pat_filter": 0,
+            "passed_pat_stability_filter": 0,
+            "passed_no_loss_filter": 0,
+        }
+
+    top_industry_rows = _top_industry_stocks(rows)
+
+    null_guard_rows = [
+        row for row in top_industry_rows
+        if row.get("price") is not None and row.get("market_cap") is not None and row.get("pat") is not None
+    ]
+
+    price_guard_rows = [row for row in null_guard_rows if float(row.get("price", 0) or 0) > 40]
+    market_cap_guard_rows = [
+        row for row in price_guard_rows if float(row.get("market_cap", 0) or 0) >= 10000
+    ]
+    pat_guard_rows = [row for row in market_cap_guard_rows if float(row.get("pat", 0) or 0) > 0]
+
+    pat_stability_guard_rows = [
+        row
+        for row in pat_guard_rows
+        if _positive_pat_stable_or_increasing(str(row["symbol"]), db_path)
+    ]
+    no_loss_guard_rows = [
+        row
+        for row in pat_stability_guard_rows
+        if _has_no_yearly_losses(str(row["symbol"]), db_path)
+    ]
+
+    return {
+        "passed_price_filter": len(price_guard_rows),
+        "passed_market_cap_filter": len(market_cap_guard_rows),
+        "passed_pat_filter": len(pat_guard_rows),
+        "passed_pat_stability_filter": len(pat_stability_guard_rows),
+        "passed_no_loss_filter": len(no_loss_guard_rows),
+    }
+
+
 def validate_pipeline(
     *,
     db_path: Path | str = DATABASE_PATH,
@@ -103,11 +177,12 @@ def validate_pipeline(
     screened_stocks = screen_stocks(db_path=db_path)
     screened_symbols = [stock["symbol"] for stock in screened_stocks]
 
-    price_filter_pass = sum(1 for stock in screened_stocks if stock.get("price", 0) > 40)
-    market_cap_filter_pass = sum(1 for stock in screened_stocks if stock.get("market_cap", 0) >= 10000)
-    pat_filter_pass = sum(1 for stock in screened_stocks if stock.get("pat", 0) > 0)
-    pat_stability_filter_pass = sum(1 for stock in screened_stocks if stock.get("pat", 0) > 0)
-    no_loss_filter_pass = sum(1 for stock in screened_stocks if stock.get("pat", 0) > 0)
+    funnel_counts = _compute_funnel_counts(db_path)
+    price_filter_pass = funnel_counts["passed_price_filter"]
+    market_cap_filter_pass = funnel_counts["passed_market_cap_filter"]
+    pat_filter_pass = funnel_counts["passed_pat_filter"]
+    pat_stability_filter_pass = funnel_counts["passed_pat_stability_filter"]
+    no_loss_filter_pass = funnel_counts["passed_no_loss_filter"]
 
     range_rows = _read_range_rows(screened_symbols, db_path)
     acceptance_rows = _read_acceptance_rows(db_path)
@@ -191,6 +266,8 @@ def _read_range_rows(symbols: list[str], db_path: Path | str) -> list[dict[str, 
             ),
             [symbol.upper() for symbol in symbols],
         ).fetchall()
+    except sqlite3.OperationalError:
+        return []
     finally:
         if connection is not None:
             connection.close()

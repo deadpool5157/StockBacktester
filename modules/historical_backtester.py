@@ -125,12 +125,14 @@ def run_historical_backtest(*, db_path: Path | str = DATABASE_PATH) -> list[dict
     create_database(db_path)
     buy_signals = _load_buy_signals(db_path=db_path)
     results: list[dict[str, Any]] = []
+    skipped_missing_history = 0
 
     for signal in buy_signals:
         symbol = signal["symbol"]
 
         history = _load_price_history(symbol, db_path=db_path)
         if not history:
+            skipped_missing_history += 1
             logger.warning(
                 "Skipping backtest for %s because price history is missing",
                 symbol,
@@ -176,8 +178,13 @@ def run_historical_backtest(*, db_path: Path | str = DATABASE_PATH) -> list[dict
     save_backtest_results(results, db_path=db_path)
 
     logger.info(
-        "Completed historical backtest; trades=%s",
+        "Historical backtester buy_signals_loaded=%s trades_produced=%s skipped_missing_history=%s",
+        len(buy_signals),
         len(results),
+        skipped_missing_history,
+    )
+    print(
+        f"Historical backtester | buy_signals_loaded={len(buy_signals)} trades_produced={len(results)} skipped_missing_history={skipped_missing_history}"
     )
 
     return results

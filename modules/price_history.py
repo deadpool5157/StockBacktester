@@ -191,6 +191,23 @@ def import_price_history(
         try:
             last_price_date = get_last_price_date(symbol, db_path=db_path)
             start_date = _next_download_start(last_price_date)
+            if start_date is not None and start_date >= date.today():
+                skipped += 1
+                logger.info(
+                    "Price history already current; symbol=%s start_date=%s",
+                    symbol,
+                    start_date,
+                )
+                _print_progress(
+                    total_stocks=total_stocks,
+                    current_index=current_index,
+                    current_stock=symbol,
+                    downloaded=downloaded,
+                    inserted=inserted,
+                    updated=updated,
+                    skipped=skipped,
+                )
+                continue
             history = download_price_history(symbol, start_date=start_date, retries=1)
             records, skipped_rows = _to_price_records(symbol, history)
             consecutive_failures = 0
@@ -216,7 +233,11 @@ def import_price_history(
                 skipped=skipped,
             )
         except YahooClientError as exc:
-            if start_date is not None and "returned no" in str(exc):
+            if (
+                start_date is not None
+                and start_date < date.today()
+                and "returned no" in str(exc).lower()
+            ):
                 logger.info(
                     "No new Yahoo price rows available; symbol=%s start_date=%s",
                     symbol,

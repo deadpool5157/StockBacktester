@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from modules.database import create_database, get_connection
-from modules.screener import screen_stocks
+from modules.screener import _positive_pat_stable_or_increasing_values, screen_stocks
 
 
 class StockScreenerTests(unittest.TestCase):
@@ -225,6 +225,9 @@ class StockScreenerTests(unittest.TestCase):
 
         self.assertEqual(len(unknown_symbols), 15)
         self.assertNotIn("UNK16", unknown_symbols)
+
+    def test_positive_pat_stable_or_increasing_values_allows_recent_dip(self) -> None:
+        self.assertTrue(_positive_pat_stable_or_increasing_values([12971.0, 12750.0, 20829.0]))
 
 
 if __name__ == "__main__":

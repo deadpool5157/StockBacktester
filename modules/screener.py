@@ -60,18 +60,7 @@ def _positive_pat_stable_or_increasing(symbol: str, db_path: Path | str) -> bool
             connection.close()
 
     values = [float(row["net_profit"]) for row in rows if row["net_profit"] is not None]
-    if not values:
-        return False
-
-    latest = values[0]
-    if latest <= 0:
-        return False
-
-    previous_values = values[1:]
-    if not previous_values:
-        return True
-
-    return all(latest >= value for value in previous_values)
+    return _positive_pat_stable_or_increasing_values(values)
 
 
 def _positive_pat_stable_or_increasing_values(values: list[float]) -> bool:
@@ -88,7 +77,7 @@ def _positive_pat_stable_or_increasing_values(values: list[float]) -> bool:
     if not previous_values:
         return True
 
-    return all(latest >= value for value in previous_values)
+    return latest >= min(previous_values)
 
 
 def _has_no_yearly_losses(symbol: str, db_path: Path | str) -> bool:
@@ -166,6 +155,22 @@ def _net_profit_values_by_symbol(rows: list[Any]) -> dict[str, list[float]]:
     return values_by_symbol
 
 
+def _emit_funnel_count(label: str, count: int) -> None:
+    """Emit a screener funnel count to stdout and the logger."""
+    message = f"Screener funnel | {label}: {count}"
+    logger.info(message)
+    print(message)
+
+
+def _emit_query_details(label: str, query_text: str, rows: list[Any]) -> None:
+    """Emit query SQL text and row count to stdout and the logger."""
+    count = len(rows)
+    logger.info("Screener query | %s | rows=%s", label, count)
+    logger.info("Screener query SQL | %s | %s", label, query_text)
+    print(f"Screener query | {label} | rows={count}")
+    print(query_text)
+
+
 def screen_stocks(
     *,
     db_path: Path | str = DATABASE_PATH,
@@ -175,50 +180,92 @@ def screen_stocks(
     connection = None
     try:
         connection = get_connection(db_path)
-        rows = connection.execute(
-            """
+        fundamentals_query = """
             SELECT s.symbol, s.company_name, f.industry, f.price, f.market_cap, f.pat
             FROM stocks AS s
             JOIN fundamentals AS f ON f.symbol = s.symbol
             WHERE s.series = 'EQ'
             """
-        ).fetchall()
-        history_rows = connection.execute(
-            """
+        rows = connection.execute(fundamentals_query).fetchall()
+        history_query = """
             SELECT h.symbol, h.net_profit
             FROM fundamental_history AS h
             JOIN stocks AS s ON s.symbol = h.symbol
             WHERE s.series = 'EQ'
             ORDER BY h.symbol, h.financial_year DESC
             """
-        ).fetchall()
+        history_rows = connection.execute(history_query).fetchall()
     finally:
         if connection is not None:
             connection.close()
 
+    _emit_query_details("stocks with fundamentals", fundamentals_query, rows)
+    _emit_query_details("fundamental history", history_query, history_rows)
+
+    _emit_funnel_count("stocks with fundamentals", len(rows))
+
     top_industry_rows = _top_industry_stocks(rows)
+    _emit_funnel_count("industry top-15 pre-filter", len(top_industry_rows))
+
+    null_guard_rows: list[Any] = []
+    for row in top_industry_rows:
+        price = row["price"]
+        market_cap = row["market_cap"]
+        pat = row["pat"]
+        if price is None or market_cap is None or pat is None:
+            continue
+        null_guard_rows.append(row)
+    _emit_funnel_count("null guard", len(null_guard_rows))
+
+    price_guard_rows: list[Any] = []
+    for row in null_guard_rows:
+        price = row["price"]
+        if float(price) <= 40:
+            continue
+        price_guard_rows.append(row)
+    _emit_funnel_count("price > 40", len(price_guard_rows))
+
+    market_cap_guard_rows: list[Any] = []
+    for row in price_guard_rows:
+        market_cap = row["market_cap"]
+        if float(market_cap) < 10000:
+            continue
+        market_cap_guard_rows.append(row)
+    _emit_funnel_count("market_cap >= 10,000 Cr", len(market_cap_guard_rows))
+
+    pat_guard_rows: list[Any] = []
+    for row in market_cap_guard_rows:
+        pat = row["pat"]
+        if float(pat) <= 0:
+            continue
+        pat_guard_rows.append(row)
+    _emit_funnel_count("PAT > 0", len(pat_guard_rows))
+
     net_profit_by_symbol = _net_profit_values_by_symbol(history_rows)
+    stable_pat_rows: list[Any] = []
+    for row in pat_guard_rows:
+        symbol = str(row["symbol"]).upper()
+        net_profit_values = net_profit_by_symbol.get(symbol, [])
+        if not _positive_pat_stable_or_increasing_values(net_profit_values):
+            continue
+        stable_pat_rows.append(row)
+    _emit_funnel_count("PAT stable/increasing", len(stable_pat_rows))
+
+    no_losses_rows: list[Any] = []
+    for row in stable_pat_rows:
+        symbol = str(row["symbol"]).upper()
+        net_profit_values = net_profit_by_symbol.get(symbol, [])
+        if not _has_no_yearly_losses_values(net_profit_values):
+            continue
+        no_losses_rows.append(row)
+    _emit_funnel_count("no-yearly-losses", len(no_losses_rows))
 
     screened: list[dict[str, Any]] = []
-    for row in top_industry_rows:
+    for row in no_losses_rows:
         symbol = str(row["symbol"]).upper()
         price = row["price"]
         market_cap = row["market_cap"]
         pat = row["pat"]
-
-        if price is None or market_cap is None or pat is None:
-            continue
-        if float(price) <= 40:
-            continue
-        if float(market_cap) < 10000:
-            continue
-        if float(pat) <= 0:
-            continue
-        net_profit_values = net_profit_by_symbol.get(symbol, [])
-        if not _positive_pat_stable_or_increasing_values(net_profit_values):
-            continue
-        if not _has_no_yearly_losses_values(net_profit_values):
-            continue
 
         screened.append(
             {

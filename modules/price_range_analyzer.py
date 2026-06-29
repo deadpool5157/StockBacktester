@@ -169,13 +169,23 @@ def analyze_price_ranges(
         symbols = [stock["symbol"] for stock in screen_stocks(db_path=db_path)]
 
     records: list[dict[str, Any]] = []
+    yielding_symbols: set[str] = set()
     for symbol in symbols:
         for period in ("10y", "1y", "3m", "1m"):
             stats = _price_stats_for_period(symbol, period, db_path)
             if stats is None:
                 continue
             records.append(stats)
+            yielding_symbols.add(str(symbol).upper())
 
     save_price_ranges(records, db_path=db_path)
-    logger.info("Analyzed price ranges for %s symbol(s)", len(symbols))
+    logger.info(
+        "Price range analyzer input=%s yielding_symbols=%s rows_written=%s",
+        len(symbols),
+        len(yielding_symbols),
+        len(records),
+    )
+    print(
+        f"Price range analyzer | input_symbols={len(symbols)} yielding_symbols={len(yielding_symbols)} rows_written={len(records)}"
+    )
     return records

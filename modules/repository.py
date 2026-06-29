@@ -170,6 +170,18 @@ def save_fundamentals(
     connection = None
     try:
         connection = get_connection(db_path)
+        for record in records:
+            symbol = str(record.get("symbol", "")).upper().strip()
+            if not symbol:
+                continue
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO stocks (symbol, company_name, series)
+                VALUES (?, ?, 'EQ')
+                """,
+                (symbol, record.get("company_name") or symbol),
+            )
+
         existing_rows = connection.execute(
             f"SELECT {', '.join(FUNDAMENTAL_COLUMNS)} FROM fundamentals"
         ).fetchall()
@@ -302,6 +314,18 @@ def save_fundamental_history(
     connection = None
     try:
         connection = get_connection(db_path)
+        for record in records:
+            symbol = str(record.get("symbol", "")).upper().strip()
+            if not symbol:
+                continue
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO stocks (symbol, company_name, series)
+                VALUES (?, ?, 'EQ')
+                """,
+                (symbol, symbol),
+            )
+
         existing_rows = connection.execute(
             f"""
             SELECT {', '.join(FUNDAMENTAL_HISTORY_COLUMNS)}

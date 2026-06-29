@@ -34,7 +34,7 @@ def _configure_logger() -> logging.Logger:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
 
     logger = logging.getLogger(__name__)
-    logger.setLevel(logging.INFO)
+    logger.setLevel(logging.DEBUG)
     logger.propagate = False
 
     if not logger.handlers:
@@ -70,10 +70,13 @@ def _request_json(
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
 ) -> Any:
     """Send an Apify API request with retries for temporary failures."""
+    logger.debug("Apify request entry; method=%s url=%s", method, url)
     headers = {"Authorization": f"Bearer {token}"}
     last_error: Exception | None = None
 
     for attempt in range(1, retries + 1):
+        status_code: int | None = None
+        response_body = ""
         try:
             response = requests.request(
                 method,
@@ -82,15 +85,16 @@ def _request_json(
                 json=json_payload,
                 timeout=timeout,
             )
+            status_code = response.status_code
+            response_body = response.text[:300]
             if response.status_code in RETRYABLE_STATUS_CODES:
                 raise ApifyClientError(
-                    f"Temporary Apify HTTP error {response.status_code}: "
-                    f"{response.text[:300]}"
+                    f"Temporary Apify HTTP error {response.status_code}: {response_body}"
                 )
 
             if response.status_code >= 400:
                 raise ApifyClientError(
-                    f"Apify HTTP error {response.status_code}: {response.text[:500]}"
+                    f"Apify HTTP error {response.status_code}: {response_body}"
                 )
 
             if not response.content:
@@ -99,14 +103,27 @@ def _request_json(
         except (requests.RequestException, ApifyClientError) as exc:
             last_error = exc
             if attempt >= retries:
+                logger.error(
+                    "Apify request failed permanently; method=%s url=%s status_code=%s response_body=%s error=%s",
+                    method,
+                    url,
+                    status_code,
+                    response_body,
+                    exc,
+                )
                 break
 
             delay = 2 ** (attempt - 1)
             logger.warning(
-                "Apify request failed on attempt %s/%s; retrying in %s second(s)",
+                "Apify request retrying; method=%s url=%s status_code=%s response_body=%s attempt=%s/%s delay_seconds=%s error=%s",
+                method,
+                url,
+                status_code,
+                response_body,
                 attempt,
                 retries,
                 delay,
+                exc,
             )
             time.sleep(delay)
 
@@ -132,14 +149,14 @@ def start_actor(
     api_token = token or get_apify_token()
     url = f"{APIFY_API_BASE_URL}/acts/{actor_id}/runs"
 
-    logger.info("Starting Apify actor: %s", actor_id)
+    logger.info("Starting Apify actor; actor_id=%s url=%s", actor_id, url)
     response_json = _request_json("POST", url, token=api_token, json_payload=actor_input)
     run = _extract_data(response_json, "start actor")
     run_id = run.get("id")
     if not run_id:
         raise ApifyClientError("Apify did not return a run id.")
 
-    logger.info("Apify actor started; run_id=%s", run_id)
+    logger.info("Apify actor started; actor_id=%s run_id=%s", actor_id, run_id)
     return str(run_id)
 
 
@@ -156,10 +173,14 @@ def wait_for_completion(
     deadline = time.monotonic() + max_wait_seconds
 
     logger.info("Waiting for Apify run completion; run_id=%s", run_id)
+    last_status: str | None = None
     while time.monotonic() < deadline:
         response_json = _request_json("GET", url, token=api_token)
         run = _extract_data(response_json, "run status")
         status = run.get("status")
+        if status != last_status:
+            logger.info("Apify run status transition; run_id=%s status=%s", run_id, status)
+            last_status = status
 
         if status == "SUCCEEDED":
             logger.info("Apify run completed successfully; run_id=%s", run_id)
@@ -180,7 +201,7 @@ def download_dataset(dataset_id: str, *, token: str | None = None) -> list[dict[
     """Download and return parsed JSON items from an Apify dataset."""
     api_token = token or get_apify_token()
     url = f"{APIFY_API_BASE_URL}/datasets/{dataset_id}/items"
-    logger.info("Downloading Apify dataset; dataset_id=%s", dataset_id)
+    logger.info("Downloading Apify dataset; dataset_id=%s url=%s", dataset_id, url)
 
     response_json = _request_json(
         "GET",
@@ -191,7 +212,11 @@ def download_dataset(dataset_id: str, *, token: str | None = None) -> list[dict[
     if not isinstance(response_json, list):
         raise ApifyClientError("Unexpected Apify dataset response format.")
 
-    logger.info("Downloaded %s Apify dataset item(s)", len(response_json))
+    logger.info(
+        "Downloaded Apify dataset; dataset_id=%s item_count=%s",
+        dataset_id,
+        len(response_json),
+    )
     return response_json
 
 
@@ -207,5 +232,18 @@ def run_actor_and_get_json(
     run = wait_for_completion(run_id, token=api_token)
     dataset_id = run.get("defaultDatasetId")
     if not dataset_id:
+        logger.warning(
+            "Apify run completed without a dataset id; run_id=%s run_status=%s run_keys=%s",
+            run_id,
+            run.get("status"),
+            sorted(run.keys()),
+        )
         raise ApifyClientError(f"Apify run {run_id} did not return a dataset id.")
-    return download_dataset(str(dataset_id), token=api_token)
+    records = download_dataset(str(dataset_id), token=api_token)
+    if records:
+        logger.info(
+            "Apify dataset sample record keys; run_id=%s keys=%s",
+            run_id,
+            sorted(records[0].keys()),
+        )
+    return records
